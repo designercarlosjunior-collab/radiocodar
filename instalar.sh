@@ -3,9 +3,9 @@
 #   Cloud Shell da Oracle -> cria o servidor grátis e instala a rádio nele
 #   Servidor Ubuntu       -> instala ou atualiza a rádio
 #   Mac ou Linux de mesa  -> instala para rodar no próprio computador
-# Opções (variáveis): RADIOCODAR_MODO=oracle|servidor|pc   RADIOCODAR_DOMINIO=radio.exemplo.com   RADIOCODAR_NOVA_SENHA=1
+# Opções (variáveis): RADIOCODAR_MODO=oracle|servidor|pc   RADIOCODAR_DOMINIO=radio.exemplo.com   RADIOCODAR_NOVA_SENHA=1   RADIOCODAR_MAQUINA=menor (Oracle: a máquina grátis menor)
 set -euo pipefail
-BASE="${RADIOCODAR_BASE:-https://raw.githubusercontent.com/designercarlosjunior-collab/radiocodar/main}"; PACOTE_SHA="5c9dfcf92941dda8d540d65c7fd8b1812f3b33087f525eec128581528f06925a"
+BASE="${RADIOCODAR_BASE:-https://raw.githubusercontent.com/designercarlosjunior-collab/radiocodar/main}"; PACOTE_SHA="9d57e4a437fb7d9283802697194b65305c5bbd7869d042679fd6502f1af9f4da"
 NODE_V=22.24.0; FF=https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
 
 diz() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -20,7 +20,8 @@ sorteia() { (set +o pipefail; head -c 512 /dev/urandom | LC_ALL=C tr -dc 'A-HJ-N
 # ---------- Cloud Shell da Oracle ----------
 oracle() {
   command -v oci >/dev/null || para "Este modo roda no Cloud Shell, o terminal dentro do site da Oracle."
-  local T="${OCI_TENANCY:-}" NOME=radiocodar FORMA=VM.Standard.A1.Flex CPUS=1 MEM=6 ERRO; ERRO=$(mktemp)
+  local T="${OCI_TENANCY:-}" NOME=radiocodar FORMA=VM.Standard.A1.Flex CPUS=1 MEM=6 TAM ERRO; ERRO=$(mktemp)
+  case "${RADIOCODAR_MAQUINA:-maior}" in maior) TAM=(--no-retry --shape-config "{\"ocpus\":$CPUS,\"memoryInGBs\":$MEM}");; menor) FORMA=VM.Standard.E2.1.Micro; TAM=(--no-retry);; *) para "RADIOCODAR_MAQUINA precisa ser maior ou menor.";; esac
   [ -n "$T" ] || para "Não achei a sua conta. Abra o Cloud Shell pelo site da Oracle e cole o comando lá."
   q() { local r; r=$(oci "$@" --raw-output 2>"$ERRO") || return 1; [ "$r" = null ] && r=""; printf '%s' "$r"; }
   falha() { echo; cat "$ERRO" >&2; para "A Oracle recusou esta etapa: $1. A mensagem dela está acima."; }
@@ -36,9 +37,15 @@ oracle() {
     mostra_ip "$T" "$ID"; echo "Endereço: https://${IP//./-}.sslip.io"
     echo "Para atualizar a rádio: ssh -i ~/.ssh/radiocodar ubuntu@$IP e cole o mesmo comando lá dentro."; return
   fi
-  local USO; USO=$(q compute instance list -c "$T" --all --query "data[?shape=='$FORMA' && $VIVAS].\"shape-config\".ocpus") || falha "conferir o uso grátis"
-  USO=$(printf '%s' "$USO" | python3 -c 'import sys,json;print(sum(x or 0 for x in json.loads(sys.stdin.read().strip() or "[]")))')
-  if awk "BEGIN{exit !(${USO:-0}+$CPUS>2)}"; then para "Esta conta já usa ${USO} processadores A1. Criar mais um passaria do limite grátis da Oracle, então parei aqui."; fi
+  local USO
+  if [ "$FORMA" = VM.Standard.E2.1.Micro ]; then
+    USO=$(q compute instance list -c "$T" --all --query "length(data[?shape=='$FORMA' && $VIVAS])") || falha "conferir o uso grátis"
+    [ "${USO:-0}" -lt 2 ] || para "Esta conta já tem as 2 máquinas menores do plano grátis, então parei aqui."
+  else
+    USO=$(q compute instance list -c "$T" --all --query "data[?shape=='$FORMA' && $VIVAS].\"shape-config\".ocpus") || falha "conferir o uso grátis"
+    USO=$(printf '%s' "$USO" | python3 -c 'import sys,json;print(sum(x or 0 for x in json.loads(sys.stdin.read().strip() or "[]")))')
+    if awk "BEGIN{exit !(${USO:-0}+$CPUS>2)}"; then para "Esta conta já usa ${USO} processadores A1. Criar mais um passaria do limite grátis da Oracle, então parei aqui."; fi
+  fi
 
   # O disco grátis soma 200 GB na conta inteira
   local DISCO; DISCO=$( { q bv boot-volume list -c "$T" --all --query "data[?$VIVAS].\"size-in-gbs\"" && echo && q bv volume list -c "$T" --all --query "data[?$VIVAS].\"size-in-gbs\""; } ) || falha "conferir o disco grátis"
@@ -83,6 +90,11 @@ print(next((str(s) for t in (24,26,28) for c in map(i.ip_network,a) if c.prefixl
   IMG=$(cria "achar o Ubuntu" compute image list -c "$T" --operating-system "Canonical Ubuntu" --operating-system-version 24.04 --shape "$FORMA" --sort-by TIMECREATED --sort-order DESC --query 'data[0].id')
   [ -n "$IMG" ] || para "A Oracle não ofereceu o Ubuntu 24.04 nesta região."
   ADS=$(cria "ler os datacenters" iam availability-domain list -c "$T" --query "join(' ',data[].name)")
+  # Nem todo datacenter oferece a máquina menor
+  if [ "$FORMA" = VM.Standard.E2.1.Micro ]; then
+    local COM=""; for AD in $ADS; do [ -z "$(cria "ver as máquinas do datacenter" compute shape list -c "$T" --availability-domain "$AD" --all --query "data[?shape=='$FORMA'].shape|[0]")" ] || COM="$COM $AD"; done
+    ADS="$COM"; [ -n "$ADS" ] || para "A Oracle não oferece a máquina menor nesta região."
+  fi
   mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"; [ -f "$CH" ] || ssh-keygen -q -t rsa -b 3072 -N "" -C radiocodar -f "$CH" || para "Não consegui criar a chave de acesso do servidor."
   # O servidor recebe só a senha embaralhada; a senha em si aparece apenas nesta tela
   SENHA=$(sorteia)
@@ -97,7 +109,7 @@ U
   echo "Pedindo a máquina à Oracle…"
   while :; do
     for AD in $ADS; do
-      if ID=$(q compute instance launch -c "$T" --availability-domain "$AD" --display-name "$NOME" --shape "$FORMA" --shape-config "{\"ocpus\":$CPUS,\"memoryInGBs\":$MEM}" --image-id "$IMG" --subnet-id "$NET" --assign-public-ip true --boot-volume-size-in-gbs 50 --ssh-authorized-keys-file "$CH.pub" --user-data-file "$UD" --no-retry --query data.id) && [ -n "$ID" ]; then break 2; fi
+      if ID=$(q compute instance launch -c "$T" --availability-domain "$AD" --display-name "$NOME" --shape "$FORMA" "${TAM[@]}" --image-id "$IMG" --subnet-id "$NET" --assign-public-ip true --boot-volume-size-in-gbs 50 --ssh-authorized-keys-file "$CH.pub" --user-data-file "$UD" --query data.id) && [ -n "$ID" ]; then break 2; fi
       grep -qiE 'out of (host )?capacity|TooManyRequests|"status": 429' "$ERRO" || { rm -f "$UD"; falha "criar o servidor"; }
     done
     N=$((N+1)); [ $N -eq 1 ] && echo "A Oracle está sem máquina grátis livre agora. Isso é comum: vou tentar de novo a cada 2 minutos. Deixe esta aba aberta."
@@ -141,6 +153,10 @@ servidor() {
   DOMINIO="${DOMINIO:-${IP//./-}.sslip.io}"; [[ "$DOMINIO" =~ ^[A-Za-z0-9.-]+$ ]] || para "Domínio inválido: $DOMINIO"
 
   diz "[1/5] Programas do servidor"
+  # Máquinas com pouca memória ganham 2 GB de folga no disco
+  if [ "$(awk '/^MemTotal/{print $2}' /proc/meminfo)" -lt 1800000 ] && [ -z "$(swapon --show --noheadings)" ] && [ ! -e /swap-radiocodar ]; then
+    fallocate -l 2G /swap-radiocodar && chmod 600 /swap-radiocodar && mkswap /swap-radiocodar >/dev/null && swapon /swap-radiocodar && echo '/swap-radiocodar none swap sw 0 0' >> /etc/fstab || echo "Não consegui criar a folga de memória; sigo sem ela."
+  fi
   "${APT[@]}" update >/dev/null; "${APT[@]}" install ffmpeg curl gpg ca-certificates iptables >/dev/null
   if ! command -v node >/dev/null || [ "$(node -p 'process.versions.node.split(".")[0]')" -lt 22 ]; then
     curl -fsSL https://deb.nodesource.com/gpgkey/nodesource.gpg.key | gpg --dearmor --yes -o /usr/share/keyrings/nodesource.gpg
@@ -181,6 +197,7 @@ ExecStart=$(command -v node) $APP/server.js
 Restart=always
 RestartSec=3
 LimitNOFILE=65536
+Nice=-5
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
