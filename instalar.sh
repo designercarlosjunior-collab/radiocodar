@@ -5,7 +5,7 @@
 #   Mac ou Linux de mesa  -> instala para rodar no próprio computador
 # Opções (variáveis): RADIOCODAR_MODO=oracle|servidor|pc   RADIOCODAR_DOMINIO=radio.exemplo.com   RADIOCODAR_NOVA_SENHA=1
 set -euo pipefail
-BASE="${RADIOCODAR_BASE:-https://raw.githubusercontent.com/designercarlosjunior-collab/radiocodar/main}"; PACOTE_SHA="ab048b792519808bf2306286df4fcf5e2a26462e92b7eb9fddbbc4ab1ceabe96"
+BASE="${RADIOCODAR_BASE:-https://raw.githubusercontent.com/designercarlosjunior-collab/radiocodar/main}"; PACOTE_SHA="5c9dfcf92941dda8d540d65c7fd8b1812f3b33087f525eec128581528f06925a"
 NODE_V=22.24.0; FF=https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
 
 diz() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -40,19 +40,43 @@ oracle() {
   USO=$(printf '%s' "$USO" | python3 -c 'import sys,json;print(sum(x or 0 for x in json.loads(sys.stdin.read().strip() or "[]")))')
   if awk "BEGIN{exit !(${USO:-0}+$CPUS>2)}"; then para "Esta conta já usa ${USO} processadores A1. Criar mais um passaria do limite grátis da Oracle, então parei aqui."; fi
 
+  # O disco grátis soma 200 GB na conta inteira
+  local DISCO; DISCO=$( { q bv boot-volume list -c "$T" --all --query "data[?$VIVAS].\"size-in-gbs\"" && echo && q bv volume list -c "$T" --all --query "data[?$VIVAS].\"size-in-gbs\""; } ) || falha "conferir o disco grátis"
+  DISCO=$(printf '%s' "$DISCO" | python3 -c 'import sys,re;print(sum(int(x) for x in re.findall(r"\d+",sys.stdin.read())))')
+  [ $((DISCO+50)) -le 200 ] || para "Esta conta já usa $DISCO GB de disco. Mais 50 GB passariam dos 200 GB grátis da Oracle, então parei aqui."
+
   diz "[2/4] Preparando a rede"
-  local VCN IGW RT SL NET
+  # Tudo aqui é próprio da rádio (sub-rede, rota e portas): redes que já existem na conta não são alteradas
+  local VCN IGW RT SL NET="" FAIXA P R="" LISTA
   VCN=$(q network vcn list -c "$T" --display-name "$NOME" --lifecycle-state AVAILABLE --query 'data[0].id') || falha "ler as redes"
-  [ -n "$VCN" ] || VCN=$(cria "criar a rede" network vcn create -c "$T" --display-name "$NOME" --cidr-block 10.0.0.0/16 --dns-label radiocodar --wait-for-state AVAILABLE --query data.id)
-  IGW=$(q network internet-gateway list -c "$T" --vcn-id "$VCN" --query 'data[0].id') || falha "ler a saída para a internet"
-  [ -n "$IGW" ] || IGW=$(cria "criar a saída para a internet" network internet-gateway create -c "$T" --vcn-id "$VCN" --is-enabled true --display-name "$NOME" --wait-for-state AVAILABLE --query data.id)
-  RT=$(cria "ler a rota" network vcn get --vcn-id "$VCN" --query 'data."default-route-table-id"')
-  SL=$(cria "ler as portas" network vcn get --vcn-id "$VCN" --query 'data."default-security-list-id"')
-  cria "criar a rota" network route-table update --rt-id "$RT" --force --route-rules "[{\"destination\":\"0.0.0.0/0\",\"destinationType\":\"CIDR_BLOCK\",\"networkEntityId\":\"$IGW\"}]" --query data.id >/dev/null
-  local P R=""; for P in 22 80 443 8000; do R="$R${R:+,}{\"protocol\":\"6\",\"source\":\"0.0.0.0/0\",\"isStateless\":false,\"tcpOptions\":{\"destinationPortRange\":{\"min\":$P,\"max\":$P}}}"; done
-  cria "abrir as portas" network security-list update --security-list-id "$SL" --force --ingress-security-rules "[$R]" --query data.id >/dev/null
-  NET=$(q network subnet list -c "$T" --vcn-id "$VCN" --display-name "$NOME" --lifecycle-state AVAILABLE --query 'data[0].id') || falha "ler a sub-rede"
-  [ -n "$NET" ] || NET=$(cria "criar a sub-rede" network subnet create -c "$T" --vcn-id "$VCN" --display-name "$NOME" --cidr-block 10.0.0.0/24 --dns-label radio --wait-for-state AVAILABLE --query data.id)
+  if [ -z "$VCN" ] && ! VCN=$(q network vcn create -c "$T" --display-name "$NOME" --cidr-block 10.0.0.0/16 --wait-for-state AVAILABLE --query data.id); then
+    grep -q LimitExceeded "$ERRO" || falha "criar a rede"
+    LISTA=$(q network vcn list -c "$T" --all --lifecycle-state AVAILABLE --query 'data[].id') || falha "ler as redes"
+    LISTA=$(printf '%s\n' "$LISTA" | tr ',' '\n' | tr -d '[]" ' | sed '/^$/d')
+    [ -n "$LISTA" ] || para "Sua conta chegou ao limite de redes, mas não achei nenhuma que eu possa usar. Veja em Networking, Virtual cloud networks."
+    for VCN in $LISTA; do NET=$(q network subnet list -c "$T" --vcn-id "$VCN" --display-name "$NOME" --lifecycle-state AVAILABLE --query 'data[0].id') || NET=""; [ -z "$NET" ] || break; done
+    [ -n "$NET" ] || VCN=$(printf '%s\n' "$LISTA" | head -n 1)
+    echo "Sua conta já está no limite de redes. Vou usar uma que já existe, num espaço só da rádio."
+  fi
+  [ -n "$NET" ] || NET=$(q network subnet list -c "$T" --vcn-id "$VCN" --display-name "$NOME" --lifecycle-state AVAILABLE --query 'data[0].id') || falha "ler a sub-rede"
+  if [ -z "$NET" ]; then
+    FAIXA=$( { cria "ler a rede" network vcn get --vcn-id "$VCN" --query 'data."cidr-blocks"'; echo "|"; cria "ler as sub-redes" network subnet list -c "$T" --vcn-id "$VCN" --all --query 'data[]."cidr-block"'; } | python3 -c '
+import sys,json,ipaddress as i
+a,b=[json.loads(x.strip() or "[]") or [] for x in sys.stdin.read().split("|")]
+u=[i.ip_network(x) for x in b]
+print(next((str(s) for t in (24,26,28) for c in map(i.ip_network,a) if c.prefixlen<=t for s in c.subnets(new_prefix=t) if not any(s.overlaps(x) for x in u)),""))') || para "Não consegui ler os espaços da rede."
+    [ -n "$FAIXA" ] || para "A rede que já existe na conta está cheia. Apague uma rede sem uso em Networking, Virtual cloud networks, e rode de novo."
+    IGW=$(q network internet-gateway list -c "$T" --vcn-id "$VCN" --query 'data[?"is-enabled"]|[0].id') || falha "ler a saída para a internet"
+    [ -n "$IGW" ] || IGW=$(cria "criar a saída para a internet" network internet-gateway create -c "$T" --vcn-id "$VCN" --is-enabled true --display-name "$NOME" --wait-for-state AVAILABLE --query data.id)
+    RT=$(q network route-table list -c "$T" --vcn-id "$VCN" --display-name "$NOME" --lifecycle-state AVAILABLE --query 'data[0].id') || falha "ler a rota"
+    [ -n "$RT" ] || RT=$(cria "criar a rota" network route-table create -c "$T" --vcn-id "$VCN" --display-name "$NOME" --route-rules "[{\"destination\":\"0.0.0.0/0\",\"destinationType\":\"CIDR_BLOCK\",\"networkEntityId\":\"$IGW\"}]" --wait-for-state AVAILABLE --query data.id)
+    SL=$(q network security-list list -c "$T" --vcn-id "$VCN" --display-name "$NOME" --lifecycle-state AVAILABLE --query 'data[0].id') || falha "ler as portas"
+    if [ -z "$SL" ]; then
+      for P in 22 80 443 8000; do R="$R${R:+,}{\"protocol\":\"6\",\"source\":\"0.0.0.0/0\",\"isStateless\":false,\"tcpOptions\":{\"destinationPortRange\":{\"min\":$P,\"max\":$P}}}"; done
+      SL=$(cria "abrir as portas" network security-list create -c "$T" --vcn-id "$VCN" --display-name "$NOME" --ingress-security-rules "[$R]" --egress-security-rules '[{"protocol":"all","destination":"0.0.0.0/0","isStateless":false}]' --wait-for-state AVAILABLE --query data.id)
+    fi
+    NET=$(cria "criar a sub-rede" network subnet create -c "$T" --vcn-id "$VCN" --display-name "$NOME" --cidr-block "$FAIXA" --route-table-id "$RT" --security-list-ids "[\"$SL\"]" --wait-for-state AVAILABLE --query data.id)
+  fi
 
   diz "[3/4] Criando o servidor grátis"
   local IMG ADS AD SENHA HASH UD CH="$HOME/.ssh/radiocodar" N=0
