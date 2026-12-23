@@ -83,7 +83,7 @@ print(next((str(s) for t in (24,26,28) for c in map(i.ip_network,a) if c.prefixl
   IMG=$(cria "achar o Ubuntu" compute image list -c "$T" --operating-system "Canonical Ubuntu" --operating-system-version 24.04 --shape "$FORMA" --sort-by TIMECREATED --sort-order DESC --query 'data[0].id')
   [ -n "$IMG" ] || para "A Oracle não ofereceu o Ubuntu 24.04 nesta região."
   ADS=$(cria "ler os datacenters" iam availability-domain list -c "$T" --query "join(' ',data[].name)")
-  mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"; [ -f "$CH" ] || ssh-keygen -q -t ed25519 -N "" -C radiocodar -f "$CH"
+  mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"; [ -f "$CH" ] || ssh-keygen -q -t rsa -b 3072 -N "" -C radiocodar -f "$CH" || para "Não consegui criar a chave de acesso do servidor."
   # O servidor recebe só a senha embaralhada; a senha em si aparece apenas nesta tela
   SENHA=$(sorteia)
   HASH=$(printf '%s' "$SENHA" | python3 -c 'import sys,os,hashlib;s=os.urandom(16).hex();print("scrypt:"+s+":"+hashlib.scrypt(sys.stdin.buffer.read(),salt=s.encode(),n=16384,r=8,p=1,dklen=64).hex())' 2>/dev/null) || para "Não consegui preparar a senha neste terminal."
@@ -94,9 +94,10 @@ exec >>/var/log/radiocodar-instalacao.log 2>&1
 export HOME=/root RADIOCODAR_MODO=servidor RADIOCODAR_BASE='$BASE' RADIOCODAR_DOMINIO='${RADIOCODAR_DOMINIO:-}' RADIOCODAR_HASH='$HASH'
 for i in \$(seq 20); do curl -fsSL "\$RADIOCODAR_BASE/instalar.sh" -o /root/instalar.sh && bash /root/instalar.sh && break; sleep 20; done
 U
+  echo "Pedindo a máquina à Oracle…"
   while :; do
     for AD in $ADS; do
-      if ID=$(q compute instance launch -c "$T" --availability-domain "$AD" --display-name "$NOME" --shape "$FORMA" --shape-config "{\"ocpus\":$CPUS,\"memoryInGBs\":$MEM}" --image-id "$IMG" --subnet-id "$NET" --assign-public-ip true --boot-volume-size-in-gbs 50 --ssh-authorized-keys-file "$CH.pub" --user-data-file "$UD" --query data.id) && [ -n "$ID" ]; then break 2; fi
+      if ID=$(q compute instance launch -c "$T" --availability-domain "$AD" --display-name "$NOME" --shape "$FORMA" --shape-config "{\"ocpus\":$CPUS,\"memoryInGBs\":$MEM}" --image-id "$IMG" --subnet-id "$NET" --assign-public-ip true --boot-volume-size-in-gbs 50 --ssh-authorized-keys-file "$CH.pub" --user-data-file "$UD" --no-retry --query data.id) && [ -n "$ID" ]; then break 2; fi
       grep -qiE 'out of (host )?capacity|TooManyRequests|"status": 429' "$ERRO" || { rm -f "$UD"; falha "criar o servidor"; }
     done
     N=$((N+1)); [ $N -eq 1 ] && echo "A Oracle está sem máquina grátis livre agora. Isso é comum: vou tentar de novo a cada 2 minutos. Deixe esta aba aberta."
