@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 & {
   $base = if ($env:RADIOCODAR_BASE) { $env:RADIOCODAR_BASE } else { 'https://raw.githubusercontent.com/designercarlosjunior-collab/radiocodar/main' }
-  $sha = 'db31767c1702d34479bf6e07578e2521ad55f28e95a27518b305a7ceb6da218e'; $v = '22.24.0'; $casa = Join-Path $env:USERPROFILE 'Radiocodar'; $prog = Join-Path $casa 'programas'; $dados = Join-Path $casa 'dados'
+  $sha = 'c4df959c7985da2729c700f4cd0d3e7180c646034b41a3ce795c8346f0001cb8'; $v = '22.24.0'; $casa = Join-Path $env:USERPROFILE 'Radiocodar'; $prog = Join-Path $casa 'programas'; $dados = Join-Path $casa 'dados'
   $tmp = Join-Path $env:TEMP ('radiocodar-' + [guid]::NewGuid()); New-Item -ItemType Directory -Force $tmp, $prog, $dados | Out-Null
   function Baixa($url, $dest, $soma) {
     Invoke-WebRequest -UseBasicParsing $url -OutFile $dest
