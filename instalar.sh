@@ -5,7 +5,7 @@
 #   Mac ou Linux de mesa  -> instala para rodar no próprio computador
 # Opções (variáveis): RADIOCODAR_MODO=oracle|servidor|pc   RADIOCODAR_DOMINIO=radio.exemplo.com   RADIOCODAR_NOVA_SENHA=1   RADIOCODAR_MAQUINA=menor (Oracle: a máquina grátis menor)
 set -euo pipefail
-BASE="${RADIOCODAR_BASE:-https://raw.githubusercontent.com/designercarlosjunior-collab/radiocodar/main}"; PACOTE_SHA="c4ba8362eebb0463b1eba3a9d1d0384c3af2ce3a3fa1a14b2590f1c536e2b53d"
+BASE="${RADIOCODAR_BASE:-https://raw.githubusercontent.com/designercarlosjunior-collab/radiocodar/main}"; PACOTE_SHA="10c5a120543176bd0ba12901c93236561f96430c01dae52451f90a3c6a10ece6"
 NODE_V=22.24.0; FF=https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
 
 diz() { printf '\n\033[1m%s\033[0m\n' "$*"; }
